@@ -34,7 +34,7 @@
     if (rows.reduce((sum,row) => sum + row.norm_bl,0) !== detail.identifierCount) throw new Error('B/L 상세 건수 검증에 실패했습니다.');
     return rows;
   }
-  function restoreWosOwners(data) {
+  function restoreWosOwners(data, evidenceRows = data.shipper || []) {
     const cutover = data.scope_source?.cutover_month;
     if (!/^20\d{4}$/.test(cutover || '')) return;
     const rows = data.shipper || [];
@@ -43,7 +43,7 @@
       row.BKG_SHPR_CST_NO && !row.BKG_SHPR_CST_NO.startsWith('__');
     const missing = owner => !owner || owner === '(미지정)';
     const owners = new Map();
-    for (const row of rows) {
+    for (const row of evidenceRows) {
       const owner = row.Salesman_POR;
       if (!eligible(row) || missing(owner)) continue;
       const identity = key(row, fields);
@@ -156,7 +156,7 @@
     data.current_component_dates = dates;
     data._currentComponentsApplied = true;
   }
-  const api = {apply,validateDetail};
+  const api = {apply,validateDetail,restoreWosOwners};
   if (typeof module !== 'undefined') module.exports = api;
   else root.CurrentComponents = api;
 })(typeof window === 'undefined' ? globalThis : window);

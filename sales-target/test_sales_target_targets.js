@@ -45,9 +45,9 @@ assert.equal(run(`finiteOptionalNumber('0')`), 0);
 run(`STATE.index = {rows: [testRow]}; filteredSummaryRows = () => STATE.index.rows; updatePerformanceLabels('q3');`);
 assert.equal(notice.textContent, '');
 run(`updatePerformanceLabels('q4')`);
-assert.match(notice.textContent, /Some targets/);
+assert.equal(notice.textContent, '');
 run(`STATE.index = {rows: [{kpi: {booking: {q4: {target: null}}}}]}; updatePerformanceLabels('q4');`);
-assert.match(notice.textContent, /Targets unavailable/);
+assert.equal(notice.textContent, '');
 const alloc = `[{__origin: 'CN_SHA', __salesman: 'S', allocated_bsa: 100}]`;
 assert.equal(run(`weightedTargetFromBsaAllocations([testRow], ${alloc}, 'q3', 'booking')`), 0);
 assert.equal(run(`weightedTargetFromBsaAllocations([testRow], ${alloc}, 'q4', 'lifting')`), null);
@@ -82,7 +82,7 @@ run(`STATE.filters.sales=[];
 assert.equal(run(`sumAllocatedBsa(capacityTestAllocations)`),100);
 assert.equal(run(`weightedTargetFromBsaAllocations(capacityTestRows,capacityTestAllocations,'q3','booking')`),.4);
 run(`STATE.index={rows:[{tab:'TH',name:'(미지정)',row_type:'PERFORMANCE_ONLY',target_eligible:false,goal_exclusion_reason:'unassigned_current_owner'}]};updatePerformanceLabels('q3');`);
-assert.match(notice.textContent,/Unassigned-owner actuals/);
+assert.equal(notice.textContent, '');
 run(`
   const priorYearRow={tab:'TH',name:'OLD',row_type:'SALES',kpi:{lifting:{q4:{target:null}}},month_targets:{
     '202610':{lifting:{numerator:0,denominator:100,basis_state:'known'}},

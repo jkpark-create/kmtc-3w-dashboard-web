@@ -183,7 +183,7 @@ table.summary.shipper-table tr:hover td.basis-col{background:#f2f6ff}
 <script src="drive-config.js"></script>
 <script src="independent-bsa.js?v=20261026-layout"></script>
 <script src="independent-bl.js?v=20261026-layout"></script>
-<script src="current-components.js?v=20261130-booking-owners"></script>
+<script src="current-components.js?v=20261130-aggregate-audit"></script>
 <script>
 // ═══════════════════════════════════════════════
 // Auth (OAuth2 implicit redirect flow)
@@ -1138,22 +1138,6 @@ function applyGlobalFilter(d, isMonthly) {
   return d;
 }
 
-// 영업사원 필터: shipper에서 해당 영업사원의 화주 코드 추출 → monthly/weekly 필터
-function _getSalesShipperCodes() {
-  const sales = gv('fSales');
-  if (sales === 'ALL' || !DATA.shipper) return null;
-  const codes = new Set(DATA.shipper.filter(r => r.Salesman_POR === sales).map(r => r.BKG_SHPR_CST_NO));
-  return codes;
-}
-
-function filterMonthlyWithSales(month) {
-  let d = filterMonthly(month);
-  const codes = _getSalesShipperCodes();
-  // monthly 데이터에는 BKG_SHPR_CST_NO가 없으므로 영업사원 필터 불가
-  // → shipper 기반 뷰(Tab2 화주/영업사원)에서만 적용
-  return d;
-}
-
 function filterMonthly(month) {
   const key = month || 'ALL';
   return memoizedFilter('monthly', key, () => {
@@ -1234,16 +1218,16 @@ function filterWeekly(month) {
   });
 }
 
-function gradeFilterActive() {
-  const grade = gv('fGrade');
-  return grade === 'ab' || grade === 'cd';
+function occupancyUsesShipperData() {
+  return gv('fGrade') !== 'ALL' || gv('fSales') !== 'ALL';
 }
 
-function applyGradeFilterRows(d) {
-  const grade = gv('fGrade');
-  if (grade === 'ab') return d.filter(r => r.grade === 'A+B');
-  if (grade === 'cd') return d.filter(r => r.grade === 'C+D');
-  return d;
+function applyShipperDimensionFilters(rows) {
+  const grade = {ab:'A+B',cd:'C+D'}[gv('fGrade')];
+  const sales = gv('fSales');
+  if (grade) rows = rows.filter(r => r.grade === grade);
+  if (sales !== 'ALL') rows = rows.filter(r => r.Salesman_POR === sales);
+  return rows;
 }
 
 function filterOccupancyFromShipper(month, useSelectedWeeks) {
@@ -1251,7 +1235,7 @@ function filterOccupancyFromShipper(month, useSelectedWeeks) {
   const key = `${month || 'ALL'}|${weeks.join(',') || 'ALL'}`;
   return memoizedFilter(useSelectedWeeks ? 'occWeekly' : 'occMonthly', key, () => {
     let d = applyGlobalFilter(DATA.shipper || [], true);
-    d = applyGradeFilterRows(d);
+    d = applyShipperDimensionFilters(d);
     if (month) d = d.filter(r => r.YYYYMM === month);
     if (weeks.length) {
       const weekSet = new Set(weeks);
@@ -1262,17 +1246,17 @@ function filterOccupancyFromShipper(month, useSelectedWeeks) {
 }
 
 function filterOccupancyMonthly(month) {
-  return gradeFilterActive() ? filterOccupancyFromShipper(month, false) : filterMonthly(month);
+  return occupancyUsesShipperData() ? filterOccupancyFromShipper(month, false) : filterMonthly(month);
 }
 
 function filterOccupancyWeekly(month) {
-  return gradeFilterActive() ? filterOccupancyFromShipper(month, true) : filterWeekly(month);
+  return occupancyUsesShipperData() ? filterOccupancyFromShipper(month, true) : filterWeekly(month);
 }
 
 function filterOccupancyAllWeekly() {
   return memoizedFilter('occWeeklyAll', 'ALL', () => {
-    if (!gradeFilterActive()) return applyGlobalFilter(DATA.weekly || [], true);
-    return applyGradeFilterRows(applyGlobalFilter(DATA.shipper || [], true));
+    if (!occupancyUsesShipperData()) return applyGlobalFilter(DATA.weekly || [], true);
+    return applyShipperDimensionFilters(applyGlobalFilter(DATA.shipper || [], true));
   });
 }
 
@@ -1287,12 +1271,8 @@ function filterShipper(month) {
       const weekSet = new Set(weeks);
       d=d.filter(r=>weekSet.has(r.week_start_date));
     }
-    const sales = gv('fSales');
-    if(sales!=='ALL') d=d.filter(r=>r.Salesman_POR===sales);
+    d = applyShipperDimensionFilters(d);
     const profit = gv('fProfit');
-    const grade = gv('fGrade');
-    if(grade==='ab') d=d.filter(r=>r.grade==='A+B');
-    if(grade==='cd') d=d.filter(r=>r.grade==='C+D');
     if(profit==='hi' || profit==='lo') {
       const selectedShippers = new Set(d
         .filter(r => routeProfitVal(r,'w3_fst') > 0)
@@ -1308,6 +1288,15 @@ function filterShipper(month) {
 // Aggregation helpers
 // ═══════════════════════════════════════════════
 function sum(arr, key) { return arr.reduce((s,r) => s + (r[key]||0), 0); }
+function topRegionsWithOther(rows, metrics) {
+  const shown = rows.slice(0, 15);
+  const remaining = rows.slice(15);
+  if (remaining.length) {
+    const other = Object.fromEntries(metrics.map(metric => [metric, sum(remaining, metric)]));
+    shown.push({name:L('기타 지역','Other Regions'), ...other});
+  }
+  return shown;
+}
 function fmt(v) { return v.toLocaleString('ko-KR', {maximumFractionDigits:0}); }
 function pct(a,b) { return b>0 ? `${(a/b*100).toFixed(0)}%` : '-'; }
 function ratio(a,b) { return b>0 ? a/b*100 : null; }
@@ -1449,38 +1438,19 @@ function filterShipperTEU(month) {
     const weekSet = new Set(weeks);
     d = d.filter(r => weekSet.has(r.week_start_date));
   }
-  const sales = gv('fSales');
-  if (sales !== 'ALL') d = d.filter(r => r.Salesman_POR === sales);
-  const grade = gv('fGrade');
-  if (grade === 'ab') d = d.filter(r => r.grade === 'A+B');
-  if (grade === 'cd') d = d.filter(r => r.grade === 'C+D');
-  return d;
+  return applyShipperDimensionFilters(d);
 }
 
 function filterShipperTEUMonthOnly(month) {
   if (!DATA.shipper) return [];
   let d = applyGlobalFilter(DATA.shipper, true);
   if (month) d = d.filter(r => r.YYYYMM === month);
-  const sales = gv('fSales');
-  if (sales !== 'ALL') d = d.filter(r => r.Salesman_POR === sales);
-  const grade = gv('fGrade');
-  if (grade === 'ab') d = d.filter(r => r.grade === 'A+B');
-  if (grade === 'cd') d = d.filter(r => r.grade === 'C+D');
-  return d;
+  return applyShipperDimensionFilters(d);
 }
 
-function tab6ScopeRows(rows) {
-  if (gv('fTeam') !== 'OBT' || !Array.isArray(DATA.obt_salesmen)) return rows;
-  const obtSet = new Set(DATA.obt_salesmen);
-  const missingLabel = L('(미지정)','(N/A)');
-  return rows.filter(r => {
-    const name = r.Salesman_POR || missingLabel;
-    return obtSet.has(name) || name === missingLabel;
-  });
-}
-
+// The B/L and WOS portfolios use the selected operating team and fact rows.
 function tab6Rows(month, withWeeks=true) {
-  return tab6ScopeRows(withWeeks ? filterShipperTEU(month) : filterShipperTEUMonthOnly(month));
+  return withWeeks ? filterShipperTEU(month) : filterShipperTEUMonthOnly(month);
 }
 
 function sumRouteHiFst(rows) {
@@ -1633,10 +1603,10 @@ function renderTab1() {
 
   const totalBkg = profitSum(fd,'fst'), shipped = profitSum(fd,'norm_lst');
   const w3Bkg = profitSum(fd,'w3_fst'), w3Ship = profitSum(fd,'w3_norm_lst');
-  const occ = ratio(shipped,bsaTotal) ?? 0;
-  const sr = ratio(w3Ship,w3Bkg) ?? 0;
+  const occ = ratio(shipped,bsaTotal);
+  const sr = ratio(w3Ship,w3Bkg);
   const cm1 = profitSum(fd,'cm1_norm'), cm1l = profitSum(fd,'lst_norm');
-  const cm1teu = cm1l>0 ? cm1/cm1l : 0;
+  const cm1teu = cm1l>0 ? cm1/cm1l : null;
 
   let html = `<div class="row">
     ${kpi(DATA.wos_partial ? L('확인된 FST 소계','Confirmed FST subtotal') : T[_lang].totalBkg, fmt(totalBkg), '#1a73e8')}
@@ -1644,9 +1614,9 @@ function renderTab1() {
     ${kpi(T[_lang].w3bkg, fmt(w3Bkg), '#6c5ce7')}
     ${kpi(T[_lang].w3ship, fmt(w3Ship), '#00b894')}
     ${kpi(T[_lang].bsa, fmt(bsaTotal), '#5f6368')}
-    ${kpi(T[_lang].occ, occ.toFixed(1)+'%', occ<=120?'#34a853':'#ea4335')}
-    ${kpi(T[_lang].shipRate, sr.toFixed(1)+'%', sr>=55?'#34a853':'#f9ab00')}
-    ${kpi('CM1/TEU', fmt(Math.round(cm1teu)), '#202124')}
+    ${kpi(T[_lang].occ, pct1(shipped,bsaTotal), occ > 120 ? '#ea4335' : '#34a853')}
+    ${kpi(T[_lang].shipRate, pct1(w3Ship,w3Bkg), sr>=55?'#34a853':'#f9ab00')}
+    ${kpi('CM1/TEU', cm1teu === null ? '-' : fmt(Math.round(cm1teu)), '#202124')}
   </div>`;
 
   // Charts
@@ -2047,7 +2017,7 @@ function buildSummaryTable(months) {
   }
   function _tblShipperCountMaps(m) {
     if (_shipperCountCache.has(m)) return _shipperCountCache.get(m);
-    let d = applyGradeFilterRows(applyGlobalFilter(DATA.shipper || [], true)).filter(r=>r.YYYYMM===m);
+    let d = applyShipperDimensionFilters(applyGlobalFilter(DATA.shipper || [], true)).filter(r=>r.YYYYMM===m);
     if (_ws && m === _curMonth) {
       const weekSet = new Set(selectedWeeks());
       d = d.filter(r=>weekSet.has(r.week_start_date));
@@ -2178,8 +2148,8 @@ function renderTab2() {
     html += renderSalesmanTable(month);
     document.getElementById('tabContent').innerHTML = html;
     // Render salesman charts
-    const sd = filterShipper(month);
-    const wk = DATA.wpm[month]||4;
+    const sd = salespersonPerformanceRows(month);
+    const wk = selectedWeeks().length || DATA.wpm[month] || 4;
     const bySM = {};
     sd.forEach(r => {
       const sm = r.Salesman_POR || L('(미지정)','(N/A)');
@@ -2227,12 +2197,18 @@ function renderTab2() {
     const _bsaR = week !== 'ALL' ? filterBSA(month) : filterBSA(month, null);
     const bsaByR = {};
     _bsaR.forEach(r => { const k = r[useBk]; bsaByR[k] = (bsaByR[k]||0) + (r.teu_bsa||0); });
-    let rows = Object.entries(items).map(([k,r]) => ({
-      name:k, bkg:profitSum(r,'w3_fst'), ship:profitSum(r,'w3_norm_lst'), hi:routeHiDisplaySum(r,'w3_route_hi_fst','w3_hi_fst'), bsa:bsaByR[k]||0
-    })).sort((a,b)=>b.bkg-a.bkg).slice(0,15);
+    const allRegions = [...new Set([...Object.keys(items), ...Object.keys(bsaByR)])];
+    const ranked = allRegions.map(name => {
+      const r = items[name] || [];
+      return {
+        name, bkg:profitSum(r,'w3_fst'), ship:profitSum(r,'w3_norm_lst'),
+        hi:routeHiDisplaySum(r,'w3_route_hi_fst','w3_hi_fst'), bsa:bsaByR[name]||0
+      };
+    }).sort((a,b)=>b.bkg-a.bkg);
+    const rows = topRegionsWithOther(ranked, ['bkg','ship','hi','bsa']);
 
     html += `<div class="chart-card"><h3>${L('3주전 BKG 현황','WOS-3 BKG Status')} - ${useVl} (${fmtMonth(month)})</h3>
-    <table class="summary"><tr><th>${useVl}</th><th>BKG</th><th>BSA</th><th>${L('BSA활용률','Occ')}</th><th>${L('실선적(Normal)','LFT(Normal)')}</th><th>${L('실선적률','LFT Rate')}</th><th>${L('구간별고수익','Route Hi')}</th><th>${L('구간별고수익%','Route Hi%')}</th></tr>`;
+    <table class="summary"><tr><th>${useVl}</th><th>BKG</th><th>BSA</th><th>WOS-3 BKG/BSA</th><th>${L('실선적(Normal)','LFT(Normal)')}</th><th>${L('실선적률','LFT Rate')}</th><th>${L('구간별고수익','Route Hi')}</th><th>${L('구간별고수익%','Route Hi%')}</th></tr>`;
     rows.forEach(r => {
       html += `<tr><td class="lbl">${r.name}</td><td>${fmt(r.bkg)}</td><td>${fmt(r.bsa)}</td><td>${pct(r.bkg,r.bsa)}</td><td>${fmt(r.ship)}</td><td>${pct(r.ship,r.bkg)}</td><td>${fmt(r.hi)}</td><td>${pct(r.hi,r.bkg)}</td></tr>`;
     });
@@ -2335,11 +2311,12 @@ function renderABCDTab(month) {
   const week = gv('fWeek');
   const fd = week !== 'ALL' ? filterWeekly(month) : filterMonthly(month);
   const items = groupByKey(fd, vk);
-  let rows = Object.entries(items).map(([k,arr]) => {
+  const ranked = Object.entries(items).map(([k,arr]) => {
     const ab=sum(arr,'w3_ab_fst'), cd=sum(arr,'w3_cd_fst'),
           abN=sum(arr,'w3_ab_norm_lst'), cdN=sum(arr,'w3_cd_norm_lst'), tot=ab+cd;
     return {name:k, ab, cd, abN, cdN, tot};
-  }).filter(r=>r.tot>0).sort((a,b)=>b.tot-a.tot).slice(0,15);
+  }).filter(r=>r.tot>0).sort((a,b)=>b.tot-a.tot);
+  const rows = topRegionsWithOther(ranked, ['ab','cd','abN','cdN','tot']);
 
   let h = `<div class="chart-card"><h3>AB vs CD ${L('등급별 3주전 BKG','Grade WOS-3 BKG')} - ${vl} (${fmtMonth(month)})</h3>
   <table class="summary"><tr><th>${vl}</th><th>A+B BKG</th><th>C+D BKG</th><th>A+B %</th><th>C+D %</th><th>A+B ${L('실선적률','LFT Rate')}</th><th>C+D ${L('실선적률','LFT Rate')}</th><th>${L('전체','Total')} BKG</th></tr>`;
@@ -2352,29 +2329,30 @@ function renderABCDTab(month) {
         tABN=rows.reduce((s,r)=>s+r.abN,0), tCDN=rows.reduce((s,r)=>s+r.cdN,0), tTot=tAB+tCD;
   h += `<tr class="total"><td class="lbl">${L('합계','Total')}</td><td>${fmt(tAB)}</td><td>${fmt(tCD)}</td>`;
   h += `<td>${pct(tAB,tTot)}</td><td>${pct(tCD,tTot)}</td>`;
-  h += `<td>${pct(tABN,tAB)}</td><td>${pct(tCDN,tCD)}</td><td>${fmt(tTot)}</td></tr></table></div>`;
+  h += `<td>${pct(tABN,tAB)}</td><td>${pct(tCDN,tCD)}</td><td>${fmt(tTot)}</td></tr></table>
+    <p class="sub">${L('등급 미확인 WOS-3 BKG','WOS-3 BKG with unknown grade')}: ${fmt(Math.max(0, sum(fd,'w3_fst')-tTot))} TEU</p></div>`;
 
   // Chart
   h += `<div class="chart-card"><h3>${vl}${L('별 A+B vs C+D',' A+B vs C+D')}</h3><div id="ch2abcd" style="height:290px"></div></div>`;
 
   // Analysis Guide
-  const abPct = tTot>0 ? tAB/tTot*100 : 0;
+  const abPct = ratio(tAB,tTot);
   const abLft = ratio(tABN,tAB) ?? 0;
   const cdLft = ratio(tCDN,tCD) ?? 0;
   const gap = abLft - cdLft;
   let tips = [];
-  if (abPct >= 60) tips.push(`<li><b>A+B ${L('의존도 높음','Dependency High')}:</b> ${L('전체 BKG의','Total BKG')} ${abPct.toFixed(0)}%${L('가 A+B 등급. 대형화주 집중 리스크 — 특정 화주 이탈 시 영향 큼.',' is A+B grade. Large shipper concentration risk.')}</li>`);
-  else if (abPct <= 30) tips.push(`<li><b>C+D ${L('비중 높음','Share High')}:</b> ${L('전체 BKG의','Total BKG')} ${(100-abPct).toFixed(0)}%${L('가 C+D 등급. 중소화주 기반이 넓어 안정적이나, C+D 실선적률 관리 필요.',' is C+D grade. Stable SME base but needs C+D LFT rate management.')}</li>`);
+  if (abPct !== null && abPct >= 60) tips.push(`<li><b>A+B ${L('의존도 높음','Dependency High')}:</b> ${L('전체 BKG의','Total BKG')} ${abPct.toFixed(0)}%${L('가 A+B 등급. 대형화주 집중 리스크 — 특정 화주 이탈 시 영향 큼.',' is A+B grade. Large shipper concentration risk.')}</li>`);
+  else if (abPct !== null && abPct <= 30) tips.push(`<li><b>C+D ${L('비중 높음','Share High')}:</b> ${L('전체 BKG의','Total BKG')} ${(100-abPct).toFixed(0)}%${L('가 C+D 등급. 중소화주 기반이 넓어 안정적이나, C+D 실선적률 관리 필요.',' is C+D grade. Stable SME base but needs C+D LFT rate management.')}</li>`);
   if (gap > 10) tips.push(`<li><b>${L('실선적률 격차 주의','LFT Rate Gap')}:</b> A+B ${abLft.toFixed(0)}% vs C+D ${cdLft.toFixed(0)}% (${L('차이','gap')} ${gap.toFixed(0)}%p). ${L('C+D 캔슬률이 높음 — 부킹 확정 관리 강화 필요.','C+D cancel rate is high — strengthen booking confirmation.')}</li>`);
   else if (gap < -5) tips.push(`<li><b>A+B ${L('실선적률 하락','LFT Rate Drop')}:</b> A+B ${abLft.toFixed(0)}% vs C+D ${cdLft.toFixed(0)}%. ${L('대형화주 부킹 변동이 크므로 선복 조정 주의.','Large shipper booking volatility — adjust capacity carefully.')}</li>`);
   // Regional skew
-  if (rows.length >= 2) {
-    const topAB = rows.reduce((a,b) => (b.tot>0&&b.ab/b.tot>a.ab/(a.tot||1)) ? b : a, rows[0]);
-    const lowAB = rows.reduce((a,b) => (b.tot>0&&b.ab/b.tot<a.ab/(a.tot||1)) ? b : a, rows[0]);
+  if (ranked.length >= 2) {
+    const topAB = ranked.reduce((a,b) => (b.ab/b.tot > a.ab/a.tot) ? b : a);
+    const lowAB = ranked.reduce((a,b) => (b.ab/b.tot < a.ab/a.tot) ? b : a);
     const topR = topAB.tot>0?topAB.ab/topAB.tot*100:0, lowR = lowAB.tot>0?lowAB.ab/lowAB.tot*100:0;
     if (topR - lowR > 30) tips.push(`<li><b>${L('지역별 편차 큼','Regional Skew')}:</b> ${topAB.name} A+B ${topR.toFixed(0)}% vs ${lowAB.name} A+B ${lowR.toFixed(0)}%. ${L('지역별 차별 전략 필요.','Different strategies needed per region.')}</li>`);
   }
-  if (!tips.length) tips.push(`<li>${L('등급별 비중 및 실선적률이 균형 잡힌 상태입니다.','Grade distribution and LFT rates are balanced.')}</li>`);
+  if (abPct === null) tips.push(`<li>${L('선택 범위에 등급이 확인된 3주전 부킹이 없습니다.','No graded WOS-3 bookings in the selected scope.')}</li>`);
   h += `<div style="background:#e8f0fe;border-left:4px solid #1a73e8;padding:12px 16px;border-radius:0 4px 4px 0;margin-top:12px">
     <h4 style="color:#1a73e8;margin:0 0 8px;font-size:14px">Analysis Guide</h4>
     <ul style="font-size:13px;line-height:1.8;color:#333;margin:0 0 0 16px">${tips.join('')}</ul></div>`;
@@ -2445,8 +2423,15 @@ function renderShipperTable(month) {
   return h;
 }
 
+function salespersonPerformanceRows(month) {
+  const rows = filterShipper(month);
+  if (gv('fTeam') !== 'OBT' || !Array.isArray(DATA.obt_salesmen)) return rows;
+  const obtSet = new Set(DATA.obt_salesmen);
+  return rows.filter(r => !r.Salesman_POR || r.Salesman_POR === '(미지정)' || obtSet.has(r.Salesman_POR));
+}
+
 function buildSalesDestRows(month) {
-  const sd = filterShipper(month);
+  const sd = salespersonPerformanceRows(month);
   const bySD = {};
   sd.forEach(r => {
     const sales = r.Salesman_POR || L('(미지정)','(N/A)');
@@ -2470,12 +2455,6 @@ function buildSalesDestRows(month) {
     shipRate:ratio(s.ship,s.bkg) ?? 0, cancelRate:ratio(s.cancel,s.bkg) ?? 0,
     hiRate:ratio(s.hi,s.bkg) ?? 0, cm1teu:s.cm1l>0 ? s.cm1/s.cm1l : 0
   }));
-  // Mirror the bySales table filter: under team=OBT, drop KR/JP-based reps.
-  if (gv('fTeam') === 'OBT' && Array.isArray(DATA.obt_salesmen)) {
-    const obtSet = new Set(DATA.obt_salesmen);
-    const missingLabel = L('(미지정)','(N/A)');
-    out = out.filter(r => obtSet.has(r.sales) || r.sales === missingLabel);
-  }
   return out.sort((a,b)=>b.bkg-a.bkg);
 }
 
@@ -2648,8 +2627,7 @@ function targetCellsForSalespeople(names, quarter, performKey, month, records = 
 }
 
 function renderSalesmanTable(month) {
-  const sd = filterShipper(month);
-  const wk = DATA.wpm[month]||4;
+  const sd = salespersonPerformanceRows(month);
 
   // Aggregate by salesman
   const bySM = {};
@@ -2676,16 +2654,6 @@ function renderSalesmanTable(month) {
   let rows = Object.entries(bySM).map(([k,s]) => ({
     name:k, bkg:s.bkg, ship:s.ship, hi:s.hi, hiShip:s.hiShip, cm1:s.cm1, cm1l:s.cm1l, custCnt:s.custs.size
   })).sort((a,b)=>b.bkg-a.bkg);
-
-  // When viewing the OBT team, restrict the bySales table to OBT-territory
-  // salespeople only. KR/JP-based salespeople (per salesman.csv) sometimes
-  // own OBT accounts but should not appear under "OBT 영업사원별".
-  const teamSel = gv('fTeam');
-  if (teamSel === 'OBT' && Array.isArray(DATA.obt_salesmen)) {
-    const obtSet = new Set(DATA.obt_salesmen);
-    const missingLabel = L('(미지정)','(N/A)');
-    rows = rows.filter(r => obtSet.has(r.name) || r.name === missingLabel);
-  }
 
   // Determine target quarter for the currently-selected month.
   const quarter = targetQuarterForMonth(month);
@@ -2878,8 +2846,8 @@ function renderTab4() {
   const top10cm1 = sorted.slice(0,10).reduce((s,r)=>s+r.cm1,0);
   const top20cm1 = sorted.slice(0,20).reduce((s,r)=>s+r.cm1,0);
   html += `<div class="chart-card"><h3>${L('수익 집중도','Revenue Concentration')} (${fmtMonth(month)})</h3>
-    <p style="font-size:14px;color:#202124">Top 10 ${L('화주','Shippers')}: ${L('전체 CM1의','of total CM1')} <b style="color:#1a73e8">${(top10cm1/totalCM1*100).toFixed(1)}%</b> |
-    Top 20 ${L('화주','Shippers')}: <b style="color:#1a73e8">${(top20cm1/totalCM1*100).toFixed(1)}%</b> |
+    <p style="font-size:14px;color:#202124">Top 10 ${L('화주','Shippers')}: ${L('전체 CM1의','of total CM1')} <b style="color:#1a73e8">${pct1(top10cm1,totalCM1)}</b> |
+    Top 20 ${L('화주','Shippers')}: <b style="color:#1a73e8">${pct1(top20cm1,totalCM1)}</b> |
     ${L('전체 화주수','Total Shippers')}: <b>${sorted.length}</b></p>
     <div id="ch4conc" style="height:250px"></div></div>`;
 
@@ -2908,7 +2876,7 @@ function renderTab4() {
 
   // 수익 집중도 (누적 %)
   let cumPct = 0;
-  const concData = sorted.slice(0,30).map((r,i) => { cumPct += r.cm1/totalCM1*100; return {x:i+1, y:cumPct}; });
+  const concData = totalCM1 > 0 ? sorted.slice(0,30).map((r,i) => { cumPct += r.cm1/totalCM1*100; return {x:i+1, y:cumPct}; }) : [];
   plot('ch4conc', [{
     x:concData.map(r=>r.x), y:concData.map(r=>r.y), mode:'lines+markers',
     line:{color:'#1a73e8',width:2}, marker:{size:5},
@@ -2934,11 +2902,12 @@ function renderTab5() {
 
   // 1. 지역별 WOS 분포 테이블
   const items = groupByKey(fd, vk);
-  let destRows = Object.entries(items).map(([k,r]) => {
+  const ranked = Object.entries(items).map(([k,r]) => {
     const w3=profitSum(r,'w3_fst'), w2=profitSum(r,'w2_fst')||0, w1=profitSum(r,'w1_fst')||0, wos=profitSum(r,'wos_fst')||0;
     const total = w3 + w2 + w1 + wos;
     return {name:k, total, w3, w2, w1, wos};
-  }).sort((a,b)=>b.total-a.total).slice(0,15);
+  }).sort((a,b)=>b.total-a.total);
+  const destRows = topRegionsWithOther(ranked, ['total','w3','w2','w1','wos']);
 
   let html = `<div class="chart-card"><h3>${vl} ${L('부킹 접수 시점 분석','Booking Timing')} (${fmtMonth(month)})</h3>
   <table class="summary"><tr><th>${vl}</th><th>${L('전체BKG','Total BKG')}</th><th>WOS-3</th><th>${L('비중','Ratio')}</th><th>WOS-2</th><th>${L('비중','Ratio')}</th><th>WOS-1</th><th>${L('비중','Ratio')}</th><th>WOS</th><th>${L('비중','Ratio')}</th></tr>`;
@@ -2957,8 +2926,14 @@ function renderTab5() {
   // 2. 지역별 WOS 비중 stacked bar chart
   html += `<div class="chart-card"><h3>${vl} ${L('부킹 시점 비중','Booking Timing Ratio')}</h3><div id="ch5wos" style="height:400px"></div></div>`;
 
-  // 3. 업체별 WOS 분포
+  // Sparse shipper rows omit zero values and can also omit entire measures.
   const sd = filterShipper(month);
+  const available = Object.fromEntries(wosKeys.map(key => [key,
+    (DATA.shipper || []).some(row => Object.prototype.hasOwnProperty.call(row, key))
+  ]));
+  const fullTiming = wosKeys.every(key => available[key]);
+  const timingCell = (key, value, total) =>
+    `<td>${available[key] ? fmt(value) : '—'}</td><td>${fullTiming ? pct(value,total) : '—'}</td>`;
   const byShpr = {};
   sd.forEach(r => {
     const k = r.BKG_SHPR_CST_ENM || r.BKG_SHPR_CST_NO;
@@ -2976,14 +2951,12 @@ function renderTab5() {
   }).sort((a,b)=>b.total-a.total);
 
   html += `<div class="chart-card"><h3>${L('화주별 부킹 접수 시점','Shipper Booking Timing')} (${fmtMonth(month)})</h3>
+  ${fullTiming ? '' : `<p class="sub">${L('현재 화주별 원천에 없는 WOS 단계와 해당 비중은 —로 표시합니다. 지역별 집계에서는 전체 단계가 제공됩니다.','Unavailable shipper-level WOS stages and shares are shown as —. All stages are available in the regional totals.')}</p>`}
   <table class="summary shipper-table"><tr><th class="shipper-col">${L('화주','Shipper')}</th><th>${L('등급','Grade')}</th><th class="sales-col"><span>${L('영업사원','Sales')}</span></th><th>${L('전체BKG','Total')}</th><th>WOS-3</th><th>${L('비중','Ratio')}</th><th>WOS-2</th><th>${L('비중','Ratio')}</th><th>WOS-1</th><th>${L('비중','Ratio')}</th><th>WOS</th><th>${L('비중','Ratio')}</th></tr>`;
   custRows.forEach(r => {
     const gradeStyle = r.grade==='A+B' ? 'color:#1a73e8;font-weight:600' : r.grade ? 'color:#f9ab00' : '';
-    html += `<tr><td class="lbl shipper-col">${r.name}</td><td style="${gradeStyle}">${r.grade}</td><td class="sales-col"><span>${r.sales}</span></td><td>${fmt(r.total)}</td>`;
-    html += `<td>${fmt(r.w3)}</td><td>${pct(r.w3,r.total)}</td>`;
-    html += `<td>${fmt(r.w2)}</td><td>${pct(r.w2,r.total)}</td>`;
-    html += `<td>${fmt(r.w1)}</td><td>${pct(r.w1,r.total)}</td>`;
-    html += `<td>${fmt(r.wos)}</td><td>${pct(r.wos,r.total)}</td></tr>`;
+    html += `<tr><td class="lbl shipper-col">${r.name}</td><td style="${gradeStyle}">${r.grade}</td><td class="sales-col"><span>${r.sales}</span></td><td>${fullTiming ? fmt(r.total) : '—'}</td>`;
+    html += wosKeys.map((key, i) => timingCell(key, [r.w3,r.w2,r.w1,r.wos][i], r.total)).join('') + '</tr>';
   });
   html += '</table></div>';
 
@@ -3112,13 +3085,10 @@ function renderTab6() {
   }).filter(r => r.w3 > 0 || r.allBkg > 0 || r.all > 0);
   salesRows.sort((a,b) => b.w3 - a.w3 || b.all - a.all || a.name.localeCompare(b.name));
 
-  const st = salesRows.reduce((s,r) => {
-    s.custCnt += r.custCnt;
-    s.w3 += r.w3; s.w3Hi += r.w3Hi; s.w3HiBkg += r.w3HiBkg; s.w3Lft += r.w3Lft; s.w3Bl += r.w3Bl; s.w3HiLft += r.w3HiLft; s.w3HiBl += r.w3HiBl;
-    s.all += r.all; s.allBkg += r.allBkg; s.allBl += r.allBl; s.allHi += r.allHi; s.allHiBkg += r.allHiBkg; s.allHiBl += r.allHiBl;
-    s.potential += r.potential;
-    return s;
-  }, {custCnt:0,w3:0,w3Hi:0,w3HiBkg:0,w3HiLft:0,w3Lft:0,w3Bl:0,w3HiBl:0,all:0,allBkg:0,allBl:0,allHi:0,allHiBkg:0,allHiBl:0,potential:0});
+  const displayedSales = new Set(salesRows.map(r => r.name));
+  const countedShippers = new Set(sd.filter(r => displayedSales.has(r.Salesman_POR || L('(미지정)','(N/A)')))
+    .map(r => r.BKG_SHPR_CST_NO).filter(Boolean));
+  const st = {...total, custCnt:countedShippers.size};
   html += `<div class="chart-card"><h3>${ctx.conversionTitle} (${fmtMonth(month)})</h3>
   <table class="summary">${tab6MetricHeader([L('영업사원','Salesperson'), L('화주수','Shippers')])}`;
   html += `<tr class="total"><td class="lbl">${L('합계','Total')}</td><td>${fmt(st.custCnt)}</td>${tab6MetricCells(st)}</tr>`;

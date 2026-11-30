@@ -983,7 +983,9 @@ async function loadData(force = false) {
     KMTCGlobalGate.showOptionalNotice(data);
     state.raw = data;
     state.loadedPath = loadedPath;
-    state.rows = normalizeRows(toTeamRecordArray(data.shipper, "OBT"));
+    const shipper = toTeamRecordArray(data.shipper, "OBT");
+    CurrentComponents.restoreWosOwners({ shipper, scope_source: data.scope_source }, wosOwnerEvidence(data.shipper));
+    state.rows = normalizeRows(shipper);
     state.bsaRows = normalizeBsaRows(toTeamRecordArray(data.bsa, "OBT"));
     state.spaceRows = normalizeSpaceRows(toRecordArray(data.space_opportunity));
     state.spaceMeta = data.scope_source?.space_opportunity || {};
@@ -1026,6 +1028,34 @@ async function loadHistory(force = false) {
     }
   }
   return null;
+}
+
+function* wosOwnerEvidence(table) {
+  if (!Array.isArray(table?.c) || !Array.isArray(table?.r)) {
+    yield* toRecordArray(table);
+    return;
+  }
+  // Read only the owner dimensions across all teams. Keep the larger
+  // measure records restricted to OBT while matching Booking's owner scope.
+  const fields = ["Salesman_POR", "YYYYMM", "origin", "ori_port", "BKG_SHPR_CST_NO"];
+  const indices = fields.map(field => table.c.indexOf(field));
+  const dicts = table.d || table.dicts || {};
+  const decode = (row, field, index) => {
+    const value = row[index];
+    return Array.isArray(dicts[field]) && Number.isInteger(value) ? dicts[field][value] : value;
+  };
+  for (const row of table.r) {
+    if (isRecord(row)) {
+      yield row;
+      continue;
+    }
+    if (!Array.isArray(row)) continue;
+    const owner = decode(row, fields[0], indices[0]);
+    if (!owner || owner === "(미지정)") continue;
+    const evidence = { Salesman_POR: owner };
+    for (let i = 1; i < fields.length; i++) evidence[fields[i]] = decode(row, fields[i], indices[i]);
+    yield evidence;
+  }
 }
 
 function toTeamRecordArray(value, team) {
@@ -1612,8 +1642,12 @@ function baselineScaleDivisor(row, period) {
   return period.scaleDivisor || 0;
 }
 
+function hasAccountScopeFilter() {
+  return state.filters.sales !== "ALL" || Boolean(state.filters.query);
+}
+
 function filterBsaForPeriod(period) {
-  if (!period) return [];
+  if (!period || hasAccountScopeFilter()) return [];
   const monthWwSet = new Set((period.weeks || [])
     .map((week) => [weekToMonth(week), weekToBsaWW(week)])
     .filter(([month, ww]) => month && ww)
@@ -1649,7 +1683,7 @@ function filterBsaForPeriod(period) {
 }
 
 function filterSpaceRowsForPeriod(period) {
-  if (!period || state.filters.sales !== "ALL") return [];
+  if (!period || hasAccountScopeFilter()) return [];
   return state.spaceRows.filter((row) => {
     if (period.weekSet && period.weekSet.size) {
       if (!period.weekSet.has(row.weekStart)) return false;
@@ -1714,7 +1748,7 @@ function assessSpacePace(row) {
 function buildBsaPaceRisks(period) {
   const result = { rows: [], unavailableCount: 0, excludedSmall: 0, missingVoyageData: !state.raw?.voyage_risk_calls };
   const latest = parseDataDate(state.raw?.data_date);
-  if (!latest || state.filters.sales !== "ALL") return result;
+  if (!latest || hasAccountScopeFilter()) return result;
   const weeks = new Set(periodWeeks(period));
   const samples = (state.history?.snapshots || []).filter(snapshot => {
     const date = parseDataDate(snapshot.data_date);
@@ -1837,7 +1871,7 @@ function summarizeSpaceOpportunities(rows, period) {
     voyageCount: voyages.size,
     risk,
     unavailableCount,
-    hiddenBySales: state.filters.sales !== "ALL",
+    hiddenByAccountScope: hasAccountScopeFilter(),
     meta: selectedMeta
   };
 }
@@ -2354,6 +2388,8 @@ function buildPortThresholds(keys, currentRoutes, baselineRoutes, currentBsaRout
 }
 
 function buildPaceMap(periods, routeContext) {
+  // History route totals include all customers and salespeople.
+  if (hasAccountScopeFilter()) return new Map();
   const snapshots = (state.history && state.history.snapshots || []).slice().sort((a, b) => String(a.data_date).localeCompare(String(b.data_date)));
   if (snapshots.length < 2) return new Map();
 
@@ -2591,6 +2627,7 @@ function weekdaySampleWindow(compare, latest) {
 }
 
 function weekdayBenchmarkScope(periods) {
+  if (hasAccountScopeFilter()) return { enabled: false, reason: "account-scope", offsets: [] };
   const current = periods && periods.current;
   if (!current) return { enabled: false, reason: "no-period", offsets: [] };
 
@@ -2625,6 +2662,9 @@ function weekdayBenchmarkText(benchmarks, format = "short") {
   const en = state.lang === "en";
   const reason = benchmarks && benchmarks.reason || "";
   const detail = {
+    "account-scope": en
+      ? "Historical pace is unavailable for the selected salesperson or account search."
+      : "영업사원 또는 화주 검색 조건에 해당하는 과거 부킹 속도는 확인할 수 없습니다.",
     "custom-range": en
       ? "Custom all/month view uses period comparison, not same-weekday pace."
       : "Custom 전체/월 선택은 기간 합산 비교로 보고 요일 기준은 적용하지 않습니다.",
@@ -2645,6 +2685,7 @@ function weekdayBenchmarkText(benchmarks, format = "short") {
       : "같은 요일 이전 샘플이 아직 충분하지 않습니다."
   };
   const short = {
+    "account-scope": en ? "filtered history unavailable" : "선택 조건의 이력 없음",
     "custom-range": en ? "period comparison only" : "기간 비교 기준",
     "custom-past": en ? "past week: final comparison" : "과거 주차는 최종 비교",
     "custom-future": en ? "W+4+: no weekday pace" : "W+4 이상 요일 제외",
@@ -4343,7 +4384,7 @@ function classifyShipperFocus(issue, context, impactTeu) {
 
 function renderKpis(analysis) {
   const t = analysis.totals;
-  const space = analysis.space || { count: 0, reusableTeu: 0, hiddenBySales: false, meta: {} };
+  const space = analysis.space || { count: 0, reusableTeu: 0, hiddenByAccountScope: false, meta: {} };
   const spaceCoverage = toNumber(space.meta.matchCoverage);
   const w3Pct = t.totalBaseW3Teu ? t.deltaW3Teu / t.totalBaseW3Teu : 0;
   const bsaUtil = t.totalBsaTeu ? t.totalCurrentTeu / t.totalBsaTeu : 0;
@@ -4361,18 +4402,22 @@ function renderKpis(analysis) {
       key: "bsaTotal",
       label: "BSA",
       value: t.totalBsaTeu ? fmt(t.totalBsaTeu) : "-",
-      note: state.lang === "en"
-        ? `BKG vs BSA ${t.totalBsaTeu ? rpct(bsaUtil) : "-"} · Gap ${fmt(bsaShortfall)} TEU`
-        : `BSA 대비 BKG ${t.totalBsaTeu ? rpct(bsaUtil) : "-"} · Gap ${fmt(bsaShortfall)} TEU`,
+      note: hasAccountScopeFilter()
+        ? (state.lang === "en" ? "BSA allocation unavailable for the selected account scope" : "선택한 영업사원·화주의 BSA 배분 기준 없음")
+        : state.lang === "en"
+          ? `BKG vs BSA ${t.totalBsaTeu ? rpct(bsaUtil) : "-"} · Gap ${fmt(bsaShortfall)} TEU`
+          : `BSA 대비 BKG ${t.totalBsaTeu ? rpct(bsaUtil) : "-"} · Gap ${fmt(bsaShortfall)} TEU`,
       tone: t.totalBsaTeu && bsaUtil < .75 ? "neg" : "pos"
     },
     {
       key: "paceRisk",
       label: state.lang === "en" ? "Routes To Check" : "확인 필요 구간",
       value: fmt(t.speedRiskRoutes),
-      note: state.lang === "en"
-        ? `BKG ${fmt(t.trendRiskRoutes)} · BSA pace ${fmt(t.paceRiskRoutes)} · W+3 low ${fmt(t.bsaCoverageRiskRoutes)} · gap ${fmt(t.projectedGapTeu)} TEU`
-        : `BKG진행 ${fmt(t.trendRiskRoutes)} · BSA속도 ${fmt(t.paceRiskRoutes)} · 3W부족 ${fmt(t.bsaCoverageRiskRoutes)} · 예상 Gap ${fmt(t.projectedGapTeu)} TEU`,
+      note: hasAccountScopeFilter()
+        ? (state.lang === "en" ? "Historical pace and allocated BSA are unavailable for this selection" : "선택한 영업사원·화주의 과거 속도 및 BSA 배분 기준 없음")
+        : state.lang === "en"
+          ? `BKG ${fmt(t.trendRiskRoutes)} · BSA pace ${fmt(t.paceRiskRoutes)} · W+3 low ${fmt(t.bsaCoverageRiskRoutes)} · gap ${fmt(t.projectedGapTeu)} TEU`
+          : `BKG진행 ${fmt(t.trendRiskRoutes)} · BSA속도 ${fmt(t.paceRiskRoutes)} · 3W부족 ${fmt(t.bsaCoverageRiskRoutes)} · 예상 Gap ${fmt(t.projectedGapTeu)} TEU`,
       tone: t.speedRiskRoutes ? "neg" : "pos"
     },
     {
@@ -4385,9 +4430,9 @@ function renderKpis(analysis) {
     {
       key: "spaceReuse",
       label: state.lang === "en" ? "BSA Underuse Risk" : "BSA 미사용 우려",
-      value: space.hiddenBySales ? "-" : fmt(space.risk?.rows.length || 0),
-      note: space.hiddenBySales
-        ? (state.lang === "en" ? "Salesperson BSA allocation unavailable" : "영업사원별 BSA 배분 기준 없음")
+      value: space.hiddenByAccountScope ? "-" : fmt(space.risk?.rows.length || 0),
+      note: space.hiddenByAccountScope
+        ? (state.lang === "en" ? "BSA allocation unavailable for the selected account scope" : "선택한 영업사원·화주의 BSA 배분 기준 없음")
         : state.lang === "en"
           ? `${fmt(space.risk?.rows.length || 0)} origin/voyage calls · physical reuse ${fmt(space.count)} calls`
           : `${fmt(space.risk?.rows.length || 0)}개 선적지·항차 · ROB 활용 후보 ${fmt(space.count)}건`,
@@ -4443,7 +4488,7 @@ function renderKpis(analysis) {
 
 function renderSpaceOpportunities(space) {
   if (!els.spaceOpportunity) return;
-  if (!space || space.hiddenBySales) {
+  if (!space || space.hiddenByAccountScope) {
     els.spaceOpportunity.innerHTML = "";
     els.spaceOpportunity.classList.add("hidden");
     return;
@@ -5171,6 +5216,7 @@ function shipperWeekdayBenchmark(row, benchmarks) {
 }
 
 function shipperHistoryPickup(row, selectedWeeks, targetDays) {
+  if (hasAccountScopeFilter()) return { hasHistory: false, w3Pickup: null, teuPickup: null };
   const snapshots = (state.history && state.history.snapshots || []).slice().sort((a, b) => String(a.data_date).localeCompare(String(b.data_date)));
   if (!snapshots.length || !snapshots.some((snapshot) => Array.isArray(snapshot.shippers))) {
     return { hasHistory: false, w3Pickup: null, teuPickup: null };

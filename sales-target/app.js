@@ -129,6 +129,7 @@ const I18N = {
     noMatches: '필터 조건에 맞는 데이터가 없습니다.',
     noShipper: '필터 조건에 맞는 화주가 없습니다. (등급/고수익 필터를 확인하세요)',
     loadingDetail: '상세 데이터 로딩 중...',
+    detailUnavailable: '선택한 조건의 상세 데이터를 불러오지 못했습니다. 다시 불러온 뒤 확인해 주세요.',
     panelAllBkg: '조건에 맞는 전체 BKG_NO 보기',
     btnCsv: 'CSV 내보내기', btnClose: '닫기',
     pivotScope: '스코프', pivotRowLabel: '행', pivotRow2Label: '하위행', pivotColLabel: '열', pivotMetric: '값', pivotNone: '(없음)',
@@ -194,6 +195,7 @@ const I18N = {
     noMatches: 'No data matches the filters.',
     noShipper: 'No shippers match the filters. (Check Grade / High-profit.)',
     loadingDetail: 'Loading detail...',
+    detailUnavailable: 'The detail data for the selected filters could not be loaded. Reload and try again.',
     panelAllBkg: 'All matching BKG_NO',
     btnCsv: 'Export CSV', btnClose: 'Close',
     pivotScope: 'Scope', pivotRowLabel: 'Row', pivotRow2Label: 'Sub-row', pivotColLabel: 'Col', pivotMetric: 'Value', pivotNone: '(none)',
@@ -1698,9 +1700,9 @@ function updateScopeCardLabel(useRoute = scopeUsesRouteCount()) {
 function applyKpiCardValues(values) {
   const useRoute = scopeUsesRouteCount();
   updateScopeCardLabel(useRoute);
-  setText('cOrigin', useRoute ? (values.routeCount ?? values.originCount) : values.originCount);
-  setText('cSales', values.salesCount);
-  setText('cCust', typeof values.custCount === 'number' ? values.custCount.toLocaleString() : values.custCount);
+  setText('cOrigin', (useRoute ? (values.routeCount ?? values.originCount) : values.originCount) ?? '-');
+  setText('cSales', values.salesCount ?? '-');
+  setText('cCust', typeof values.custCount === 'number' ? values.custCount.toLocaleString() : '-');
 
   const bk = values.booking || {};
   const lf = values.lifting || {};
@@ -1760,9 +1762,10 @@ function scopedChunkListForMonths(months) {
 async function loadScopedDetailData() {
   const chunks = scopedChunkListForMonths(monthsForFilter());
   const loaded = await Promise.all(chunks.map(c => loadChunk(c.origin, c.salesman, c.yyyymm)));
+  if (loaded.some(chunk => !chunk)) throw new Error(tr('detailUnavailable'));
   const bookings = [];
   const bsaAllocations = [];
-  loaded.filter(Boolean).forEach(chunk => {
+  loaded.forEach(chunk => {
     (chunk.bookings || []).forEach(b => bookings.push({ ...b, __origin: chunk.origin, __salesman: chunk.salesman, __yyyymm: chunk.yyyymm }));
     (chunk.bsa_allocations || []).forEach(a => bsaAllocations.push({ ...a, __origin: chunk.origin, __salesman: chunk.salesman, __yyyymm: chunk.yyyymm }));
   });
@@ -2025,7 +2028,13 @@ function renderKpiCards() {
     })
     .catch(() => {
       if (requestId !== STATE.kpiCardRequest) return;
-      applyKpiCardValues(summary);
+      if (detailActive) {
+        const unavailable = { target: null, perform: null, gap: null };
+        applyKpiCardValues({ originCount: null, salesCount: null, custCount: null,
+          booking: unavailable, lifting: unavailable, highProfit: unavailable });
+      } else {
+        applyKpiCardValues({ ...summary, custCount: null, routeCount: null });
+      }
     });
 }
 
@@ -2056,13 +2065,14 @@ function render() {
 
 // View 1: Target Summary — origin × salesperson, Target/Perform/Gap across 3 KPIs
 function renderSummaryView() {
+  const requestId = ++STATE.summaryRequest;
   const q = STATE.filters.quarter;
   const rows = filteredSummaryRows();
   if (!rows.length) {
     return `<div class="empty">${tr('noMatches')}</div>`;
   }
   if (detailCardFiltersActive()) {
-    renderDetailedSummaryView(rows, q);
+    renderDetailedSummaryView(rows, q, requestId);
     return `<div class="loading">${tr('loadingDetail')}</div>`;
   }
   return renderSummaryTable(rows, q);
@@ -2286,8 +2296,7 @@ function detailedSummaryRows(displayRows, targetRows, allBookings, allBsaAllocat
   }).filter(Boolean);
 }
 
-function renderDetailedSummaryView(rows, q) {
-  const requestId = ++STATE.summaryRequest;
+function renderDetailedSummaryView(rows, q, requestId) {
   const targetRows = scopedSummaryTargetRows();
   loadScopedDetailData()
     .then(({ bookings, bsaAllocations }) => {
@@ -2300,8 +2309,7 @@ function renderDetailedSummaryView(rows, q) {
     .catch(() => {
       if (requestId !== STATE.summaryRequest || STATE.view !== 'summary') return;
       const panel = document.getElementById('viewPanel');
-      panel.innerHTML = renderSummaryTable(rows, q);
-      attachRowHandlers();
+      panel.innerHTML = `<div class="error-banner" role="alert">${tr('detailUnavailable')}</div>`;
     });
 }
 
