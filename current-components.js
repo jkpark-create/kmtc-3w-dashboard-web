@@ -51,11 +51,11 @@
       else if (owners.get(identity) !== owner) owners.set(identity, null);
     }
     // Mixed publications carry Booking/WOS and independent performance on
-    // separate rows. Attribute an unnamed WOS row only when its customer
+    // separate rows. Attribute an unnamed booking row only when its customer
     // has a single owner at the same origin port and reporting month.
     for (const row of rows) {
       if (!eligible(row) || !missing(row.Salesman_POR) ||
-          !(row.w3_bl || row.w3_fst || row.w3_norm_lst || row.w3_canc_bl)) continue;
+          !(row.bl_cnt || row.fst || row.w3_bl || row.w3_fst || row.w3_norm_lst || row.w3_canc_bl)) continue;
       const owner = owners.get(key(row, fields));
       if (owner && owner !== 'UNASSIGNED') row.Salesman_POR = owner;
     }

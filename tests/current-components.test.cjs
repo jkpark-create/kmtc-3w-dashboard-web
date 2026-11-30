@@ -47,12 +47,13 @@ test('aggregate-only B/L cannot silently replace detailed existing tables',()=>{
 test('mixed releases recover WOS owners only for an unambiguous customer at the same port and month', () => {
   const base = {...dims, BKG_SHPR_CST_NO:'A'};
   const booking = {...base, Salesman_POR:'(미지정)', w3_fst:12, w3_norm_lst:5};
+  const shorterLeadTime = {...base, Salesman_POR:'(미지정)', bl_cnt:1, fst:3, w2_bl:1};
   const otherPort = {...booking, ori_port:'SHA'};
   const earlierMonth = {...booking, YYYYMM:'202606'};
   const ambiguous = {...booking, BKG_SHPR_CST_NO:'B'};
   const unassigned = {...booking, Salesman_POR:'UNASSIGNED'};
   const data = {scope_source:{cutover_month:'202607'}, shipper:[
-    booking, otherPort, earlierMonth, ambiguous, unassigned,
+    booking, shorterLeadTime, otherPort, earlierMonth, ambiguous, unassigned,
     {...base, Salesman_POR:'Owner', norm_lst:7},
     {...base, BKG_SHPR_CST_NO:'B', Salesman_POR:'Owner', norm_lst:4},
     {...base, BKG_SHPR_CST_NO:'B', Salesman_POR:'Other', norm_lst:3}
@@ -62,6 +63,7 @@ test('mixed releases recover WOS owners only for an unambiguous customer at the 
   data.shipper.push({...base, BKG_SHPR_CST_NO:'C', Salesman_POR:'Owner'});
   apply(data, {bsa:()=>null, bl:()=>null});
   assert.deepEqual(booking, {...base, Salesman_POR:'Owner', w3_fst:12, w3_norm_lst:5});
+  assert.equal(shorterLeadTime.Salesman_POR, 'Owner');
   assert.equal(otherPort.Salesman_POR, '(미지정)');
   assert.equal(earlierMonth.Salesman_POR, '(미지정)');
   assert.equal(ambiguous.Salesman_POR, '(미지정)');
