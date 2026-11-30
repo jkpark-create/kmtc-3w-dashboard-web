@@ -34,6 +34,32 @@
     if (rows.reduce((sum,row) => sum + row.norm_bl,0) !== detail.identifierCount) throw new Error('B/L 상세 건수 검증에 실패했습니다.');
     return rows;
   }
+  function restoreWosOwners(data) {
+    const cutover = data.scope_source?.cutover_month;
+    if (!/^20\d{4}$/.test(cutover || '')) return;
+    const rows = data.shipper || [];
+    const fields = ['YYYYMM','origin','ori_port','BKG_SHPR_CST_NO'];
+    const eligible = row => row.YYYYMM >= cutover && row.origin && row.ori_port &&
+      row.BKG_SHPR_CST_NO && !row.BKG_SHPR_CST_NO.startsWith('__');
+    const missing = owner => !owner || owner === '(미지정)';
+    const owners = new Map();
+    for (const row of rows) {
+      const owner = row.Salesman_POR;
+      if (!eligible(row) || missing(owner)) continue;
+      const identity = key(row, fields);
+      if (!owners.has(identity)) owners.set(identity, owner);
+      else if (owners.get(identity) !== owner) owners.set(identity, null);
+    }
+    // Mixed publications carry Booking/WOS and independent performance on
+    // separate rows. Attribute an unnamed WOS row only when its customer
+    // has a single owner at the same origin port and reporting month.
+    for (const row of rows) {
+      if (!eligible(row) || !missing(row.Salesman_POR) ||
+          !(row.w3_bl || row.w3_fst || row.w3_norm_lst || row.w3_canc_bl)) continue;
+      const owner = owners.get(key(row, fields));
+      if (owner && owner !== 'UNASSIGNED') row.Salesman_POR = owner;
+    }
+  }
   function apply(data, readers) {
     if (data._currentComponentsApplied) return;
     if (data.independent_bsa_error || data.independent_bl_error) throw new Error('최신 원천 로드 실패: ' + (data.independent_bsa_error || data.independent_bl_error));
@@ -43,6 +69,7 @@
     const bsaRows = bsa ? objects(bsa.table) : null;
     if (bsaRows?.some(row => !/^2026\d{2}$/.test(row.YYYYMM) || !Number.isInteger(Number(row.WW)) || Number(row.WW)<1 || Number(row.WW)>53)) throw new Error('BSA 회계 주차 매핑이 없습니다.');
     const dates = {booking:data.data_date, wos:data.data_date, bsa:data.data_date, bl:data.data_date};
+    restoreWosOwners(data);
     if (blRows) {
       const months = new Set(bl.scopeMonths);
       const metadata = new Map();
