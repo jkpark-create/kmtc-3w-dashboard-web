@@ -1700,7 +1700,7 @@ function updateScopeCardLabel(useRoute = scopeUsesRouteCount()) {
 function applyKpiCardValues(values) {
   const useRoute = scopeUsesRouteCount();
   updateScopeCardLabel(useRoute);
-  setText('cOrigin', (useRoute ? (values.routeCount ?? values.originCount) : values.originCount) ?? '-');
+  setText('cOrigin', (useRoute ? values.routeCount : values.originCount) ?? '-');
   setText('cSales', values.salesCount ?? '-');
   setText('cCust', typeof values.custCount === 'number' ? values.custCount.toLocaleString() : '-');
 
@@ -2022,7 +2022,7 @@ function renderKpiCards() {
         // Keep the TOTAL-row-based KPI averages (more accurate than recomputing
         // from chunks when the scope is whole origins), but overlay deduped shipper count.
         const live = computeLiveCardCounts(bookings);
-        const liveCounts = bookings.length ? { custCount: live.custCount, routeCount: live.routeCount } : {};
+        const liveCounts = bookings.length ? { custCount: live.custCount, routeCount: live.routeCount } : { routeCount: 0 };
         applyKpiCardValues({ ...summary, ...liveCounts });
       }
     })
