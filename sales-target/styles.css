@@ -1,10 +1,15 @@
 *{box-sizing:border-box;margin:0;padding:0}
-body{font-family:'Segoe UI',sans-serif;background:#f0f2f5;color:#202124}
+body{font-family:'Nanum Gothic','나눔고딕','Segoe UI',sans-serif;background:#f0f2f5;color:#202124}
 .app-top{position:sticky;top:0;z-index:1000;box-shadow:0 2px 8px rgba(32,33,36,.14)}
 .header{background:linear-gradient(135deg,#1a73e8,#1557b0);padding:10px 20px;color:#fff;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}
 .header h1{font-size:18px;font-weight:700}
 .header .info{font-size:12px;opacity:.8}
-.header .nav-links{font-size:12px;display:flex;gap:14px;align-items:center}
+.data-status{position:relative;display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
+.data-details{font-size:12px}
+.data-details summary{cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.data-details ul{position:absolute;z-index:1;top:calc(100% + 8px);left:0;width:max-content;max-width:min(320px,calc(100vw - 40px));max-height:50vh;overflow:auto;list-style:none;padding:10px 14px;background:#fff;color:#202124;border:1px solid #dadce0;border-radius:6px;box-shadow:0 4px 12px rgba(32,33,36,.18)}
+.data-details li{padding:3px 0;overflow-wrap:anywhere}
+.header .nav-links{font-size:12px;display:flex;gap:6px 14px;align-items:center;flex-wrap:wrap}
 .header .nav-links a{color:#fff;text-decoration:none;border-bottom:1px dotted rgba(255,255,255,.5);padding-bottom:1px}
 .header .nav-links a:hover{border-bottom-style:solid}
 .filters{background:#fff;padding:7px 14px;border-bottom:1px solid #dadce0;display:flex;align-items:center;gap:5px;flex-wrap:wrap}

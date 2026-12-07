@@ -7,7 +7,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="sales-target-favicon-32.png?v=20260814-2">
 <link rel="icon" type="image/png" sizes="16x16" href="sales-target-favicon-16.png?v=20260814-2">
 <link rel="shortcut icon" type="image/x-icon" href="sales-target-favicon.ico?v=20260814-2">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=20261207-sales-summary">
 <style>html.auth-pending body{visibility:hidden}</style>
 <script>
 // Auth gate — mirrors the main dashboard's company-domain check. The main
@@ -85,7 +85,13 @@
   <div class="header">
     <div>
       <h1 id="hdrTitle">Sales Target &amp; Progress</h1>
-      <div class="info" id="dataInfo" data-i18n="dataLoading">데이터 로딩 중...</div>
+      <div class="data-status">
+        <span class="info" id="dataInfo">데이터 로딩 중...</span>
+        <details class="data-details" id="dataDetails" hidden>
+          <summary data-i18n="dataDetails">데이터 상세</summary>
+          <ul id="dataDetailsList"></ul>
+        </details>
+      </div>
     </div>
     <div class="nav-links">
       <button id="langBtn" type="button" onclick="toggleLang()" style="background:rgba(255,255,255,.25);color:#fff;border:1px solid rgba(255,255,255,.5);padding:4px 12px;border-radius:4px;cursor:pointer;font-size:12px;font-weight:600">EN</button>
@@ -199,6 +205,6 @@
 </div>
 
 <script src="../drive-config.js"></script>
-<script src="app.js?v=20261130-detail-scope-count"></script>
+<script src="app.js?v=20261207-sales-summary"></script>
 </body>
 </html>

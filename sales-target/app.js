@@ -100,7 +100,8 @@ const I18N = {
     fGrade: '등급', fProfit: '고수익', fWos: 'WOS',
     btnReset: '필터 초기화',
     dataLoading: '데이터 로딩 중...',
-    dataInfo: (date, chunks, bkgRows) => `데이터 기준일: ${date} · ${chunks}개 chunk / ${bkgRows}개 BKG`,
+    dataInfo: date => '데이터 기준일 ' + date,
+    dataDetails: '데이터 상세',
     all: '전체', msAll: '전체', msNone: '해제', msSearch: '검색...',
     msPlaceholder: '전체', msSelected: (n) => `${n}개 선택`,
     msNoOptions: '선택 가능한 항목이 없습니다',
@@ -166,7 +167,8 @@ const I18N = {
     fGrade: 'Grade', fProfit: 'Hi-Profit', fWos: 'WOS',
     btnReset: 'Reset filters',
     dataLoading: 'Loading data...',
-    dataInfo: (date, chunks, bkgRows) => `Data as of: ${date} · ${chunks} chunks / ${bkgRows} BKG`,
+    dataInfo: date => 'Data as of ' + date,
+    dataDetails: 'Data details',
     all: 'All', msAll: 'Select all', msNone: 'Clear', msSearch: 'Search...',
     msPlaceholder: 'All', msSelected: (n) => `${n} selected`,
     msNoOptions: 'No options',
@@ -642,39 +644,47 @@ async function verifyLatestBytes(bytes, descriptor) {
   }
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
 }
-async function loadLatestV3Json(logical) {
-  const descriptor = LATEST_RELEASE_V3?.objects[logical];
-  if (!descriptor) throw new Error('Unbound latest object; no legacy fallback');
+function withLatestV3Publication(task) {
   const token = driveToken();
   if (!token) throw new Error('Protected latest data requires Google Drive authentication');
-  const cacheKey = descriptor.id + ':' + descriptor.sha256;
-  const expectedIdentity=requireReadyPublication(LATEST_RELEASE_V3);
-  const value = await withinReadyPublication(async () => {
-    const current=await loadJson('sales-target-release.json');
-    if (requireReadyPublication(current)!==expectedIdentity) throw new Error('Latest generation changed; reload');
+  const expectedIdentity = requireReadyPublication(LATEST_RELEASE_V3);
+  return withinReadyPublication(async () => {
+    const current = await loadJson('sales-target-release.json');
+    if (requireReadyPublication(current) !== expectedIdentity) throw new Error('Latest generation changed; reload');
     return current;
-  }, async () => {
-    if (!LATEST_SLOT_CACHE_V3.has(cacheKey)) {
-      const pending = (async () => {
-        const response = await withDriveDownloadSlot(() => fetchDriveWithRetry(
-          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(descriptor.id)}?alt=media&t=${Date.now()}`,
-          {cache:'no-store',headers:{Authorization:'Bearer '+token}},'Latest verified Sales Target object'));
-        return verifyLatestBytes(await response.arrayBuffer(),descriptor);
-      })();
-      LATEST_SLOT_CACHE_V3.set(cacheKey,pending);
-      pending.catch(() => LATEST_SLOT_CACHE_V3.delete(cacheKey));
-    }
-    return LATEST_SLOT_CACHE_V3.get(cacheKey);
-  }, async controlFileId => {
-    const response=await fetchDriveWithRetry(
+  }, task, async controlFileId => {
+    const response = await fetchDriveWithRetry(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(controlFileId)}?alt=media&t=${Date.now()}`,
       {cache:'no-store',headers:{Authorization:'Bearer '+token}},'Integrated publication control');
     return response.json();
   });
+}
+
+async function readLatestV3Object(logical) {
+  const descriptor = LATEST_RELEASE_V3?.objects[logical];
+  if (!descriptor) throw new Error('Unbound latest object; no legacy fallback');
+  const token = driveToken();
+  const cacheKey = descriptor.id + ':' + descriptor.sha256;
+  if (!LATEST_SLOT_CACHE_V3.has(cacheKey)) {
+    const pending = (async () => {
+      const response = await withDriveDownloadSlot(() => fetchDriveWithRetry(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(descriptor.id)}?alt=media&t=${Date.now()}`,
+        {cache:'no-store',headers:{Authorization:'Bearer '+token}},'Latest verified Sales Target object'));
+      return verifyLatestBytes(await response.arrayBuffer(),descriptor);
+    })();
+    LATEST_SLOT_CACHE_V3.set(cacheKey,pending);
+    pending.catch(() => LATEST_SLOT_CACHE_V3.delete(cacheKey));
+  }
+  const value = await LATEST_SLOT_CACHE_V3.get(cacheKey);
   if (!descriptor.member) return value;
   if (value?._format !== 'sales-target-slot-bundle-v1' || value.release_id !== LATEST_RELEASE_V3.release_id || value.data_date !== LATEST_RELEASE_V3.data_date || !value.objects || Object.keys(value.objects).length > 2 || !Object.prototype.hasOwnProperty.call(value.objects,descriptor.member)) throw new Error('Latest bundle generation/member differs');
   return value.objects[descriptor.member];
 }
+
+function loadLatestV3Json(logical) {
+  return withLatestV3Publication(() => readLatestV3Object(logical));
+}
+
 function verifyLatestManifestBindings(manifest) {
   if (!LATEST_RELEASE_V3) return;
   const logical = [...(manifest.chunks || []),...(manifest.capacity_reserve_chunks || [])].map(c => c.file);
@@ -732,7 +742,9 @@ async function init() {
       return null;
     });
     const immutable = verifiedReleaseFiles(release);
-    const [index, manifest, base2025] = await Promise.all([
+    const [index, manifest, base2025] = LATEST_RELEASE_V3
+      ? await withLatestV3Publication(() => Promise.all(['index.json', 'manifest.json', 'base2025.json'].map(readLatestV3Object)))
+      : await Promise.all([
       loadJson(immutable?.index || 'index.json'),
       loadJson(immutable?.manifest || 'manifest.json'),
       loadJson(immutable?.base2025 || 'base2025.json').catch(err => { if (immutable) throw err; return null; }),
@@ -782,26 +794,36 @@ function formatDataDate(s) {
 
 function updateDataInfo() {
   const el = document.getElementById('dataInfo');
-  if (!el) return;
+  const details = document.getElementById('dataDetails');
+  if (!el || !details) return;
   if (!STATE.index || !STATE.manifest) {
-    el.textContent = I18N[STATE.lang].dataLoading;
+    el.textContent = tr('dataLoading');
     return;
   }
-  const date = formatDataDate(STATE.index.data_date);
+  const en = STATE.lang === 'en';
+  el.textContent = tr('dataInfo')(formatDataDate(STATE.index.data_date));
   const chunks = (STATE.manifest.chunk_count || 0).toLocaleString();
   const bkgRows = (STATE.manifest.bkg_rows || 0).toLocaleString();
-  el.textContent = I18N[STATE.lang].dataInfo(date, chunks, bkgRows);
+  const lines = [en ? chunks + ' chunks · ' + bkgRows + ' bookings' : chunks + '개 chunk · 예약 ' + bkgRows + '건'];
   const sources = window.KMTCGlobalGate?.publishedSourceDates?.(LATEST_RELEASE_V3?.publication);
-  if (sources && ['booking','preparedBooking','bl','bsa','schedule'].every(key => /^\d{8}$/.test(sources[key] || ''))) {
-    const schedule = STATE.lang === 'en' ? 'Schedule' : '스케줄';
-    const preparedBooking = STATE.lang === 'en' ? 'Prepared BKG' : 'Booking 집계';
-    el.textContent += ` · Booking ${formatDataDate(sources.booking)} · ${preparedBooking} ${formatDataDate(sources.preparedBooking)} · B/L ${formatDataDate(sources.bl)} · BSA ${formatDataDate(sources.bsa)} · ${schedule} ${formatDataDate(sources.schedule)}`;
+  const labels = { booking: 'Booking', preparedBooking: en ? 'Prepared BKG' : 'Booking 집계',
+    bl: 'B/L', bsa: 'BSA', schedule: en ? 'Schedule' : '스케줄' };
+  for (const [key, label] of Object.entries(labels)) {
+    if (/^\d{8}$/.test(sources?.[key] || '')) lines.push(label + ' ' + formatDataDate(sources[key]));
   }
   const quality = STATE.index.cm1_quality;
-  const state = quality ? `${quality.status === 'partial' ? (STATE.lang === 'en' ? 'unconfirmed' : '미확인') : quality.status} ${quality.unknown_rows ?? ''}${STATE.lang === 'en' ? ' rows' : '건'}` : (STATE.lang === 'en' ? 'not supplied' : '미제공');
-  el.textContent += (STATE.lang === 'en' ? ' · CM1 quality: ' : ' · CM1 결측 검증: ') + state;
-  if (STATE.index.generated_at) el.textContent += (STATE.lang === 'en' ? ' · Data built: ' : ' · 데이터 생성: ') + STATE.index.generated_at;
-  if (quality?.verified_at) el.textContent += (STATE.lang === 'en' ? ' · CM1 checked: ' : ' · CM1 검증: ') + quality.verified_at;
+  if (quality) {
+    const status = quality.status === 'partial' ? (en ? 'unconfirmed' : '미확인') : quality.status;
+    lines.push((en ? 'CM1 quality · ' : 'CM1 결측 검증 · ') + status + ' · ' + (quality.unknown_rows ?? '–') + (en ? ' rows' : '건'));
+  }
+  if (STATE.index.generated_at) lines.push((en ? 'Data built · ' : '데이터 생성 · ') + STATE.index.generated_at);
+  if (quality?.verified_at) lines.push((en ? 'CM1 checked · ' : 'CM1 검증 · ') + quality.verified_at);
+  document.getElementById('dataDetailsList').replaceChildren(...lines.map(line => {
+    const item = document.createElement('li');
+    item.textContent = line;
+    return item;
+  }));
+  details.hidden = false;
 }
 
 function showError(msg) {
@@ -1232,10 +1254,9 @@ async function refreshFilterOptionsFromBookings(requestId) {
   const metas = filterFacetChunkMetas(months);
   const beforeKey = filterSelectionKey();
   try {
-    const loaded = await Promise.all(metas.map(meta =>
-      loadChunk(meta.origin, meta.salesman, meta.yyyymm)
-        .then(chunk => chunk ? { meta, chunk } : null)
-    ));
+    const chunks = await loadChunkBatch(metas);
+    if (chunks.some(chunk => !chunk)) return;
+    const loaded = chunks.map((chunk, i) => ({ chunk, meta: metas[i] }));
     if (requestId !== STATE.filterOptionRequest) return;
 
     const bookings = [];
@@ -1729,10 +1750,26 @@ function updateKpiGapClasses(gaps) {
   }
 }
 
-function detailCardFiltersActive() {
+function dimensionalFiltersActive() {
   const f = STATE.filters;
-  return f.month !== 'ALL' || f.grade !== 'ALL' || f.profit !== 'ALL' ||
-    f.destCountries.length > 0 || f.destPorts.length > 0;
+  return f.grade !== 'ALL' || f.profit !== 'ALL' || f.destCountries.length > 0 || f.destPorts.length > 0;
+}
+
+function detailCardFiltersActive() {
+  return STATE.filters.month !== 'ALL' || dimensionalFiltersActive();
+}
+
+function publishedPeriodRows(rows, quarter) {
+  const month = STATE.filters.month;
+  return rows.map(row => {
+    const kpi = {};
+    for (const [key, field] of [['booking', 'b'], ['lifting', 'l'], ['high_profit', 'h']]) {
+      const goal = kpiOfRow(row, quarter, key);
+      const actual = month === 'ALL' ? goal[performKeyForQuarter(quarter)] : row.month_progress?.[month]?.[field];
+      kpi[key] = { [quarter]: { ...goal, ...metricWithTarget(goal.target, actual ?? null) } };
+    }
+    return { ...row, month_targets: null, kpi, accounts: {} };
+  });
 }
 
 function setKpiCardLoadingTargets(summary) {
@@ -1759,9 +1796,30 @@ function scopedChunkListForMonths(months) {
   });
 }
 
-async function loadScopedDetailData() {
+let scopedDetailRead;
+
+function loadScopedDetailData() {
   const chunks = scopedChunkListForMonths(monthsForFilter());
-  const loaded = await Promise.all(chunks.map(c => loadChunk(c.origin, c.salesman, c.yyyymm)));
+  const key = chunks.map(c => c.file).join('\u0001');
+  if (scopedDetailRead?.key === key) return scopedDetailRead.promise;
+  const promise = readScopedDetailData(chunks);
+  scopedDetailRead = { key, promise };
+  promise.catch(() => {
+    if (scopedDetailRead?.promise === promise) scopedDetailRead = null;
+  });
+  return promise;
+}
+
+function loadChunkBatch(chunks) {
+  if (!chunks.length) return Promise.resolve([]);
+  if (LATEST_RELEASE_V3) {
+    return withLatestV3Publication(() => Promise.all(chunks.map(c => readLatestV3Object(c.file))));
+  }
+  return Promise.all(chunks.map(c => loadChunk(c.origin, c.salesman, c.yyyymm)));
+}
+
+async function readScopedDetailData(chunks) {
+  const loaded = await loadChunkBatch(chunks);
   if (loaded.some(chunk => !chunk)) throw new Error(tr('detailUnavailable'));
   const bookings = [];
   const bsaAllocations = [];
@@ -2008,6 +2066,7 @@ function renderKpiCards() {
   updatePerformanceLabels(q);
   const summary = summaryCardValues(rows, q);
   const detailActive = detailCardFiltersActive();
+  const usePublishedTargets = !dimensionalFiltersActive();
   // Always load the scoped bookings: the static index.json counts sum
   // accounts.total per salesperson, which double-counts shippers that work
   // with multiple sales owners. Live booking dedup gives the true unique
@@ -2017,7 +2076,13 @@ function renderKpiCards() {
     .then(({ bookings, bsaAllocations }) => {
       if (requestId !== STATE.kpiCardRequest) return;
       if (detailActive) {
-        applyKpiCardValues(detailedCardValues(bookings, bsaAllocations, rows, q));
+        const values = detailedCardValues(bookings, bsaAllocations, rows, q);
+        if (usePublishedTargets) {
+          for (const key of ['booking', 'lifting', 'highProfit']) {
+            values[key] = metricWithTarget(summary[key].target, values[key].perform);
+          }
+        }
+        applyKpiCardValues(values);
       } else {
         // Keep the TOTAL-row-based KPI averages (more accurate than recomputing
         // from chunks when the scope is whole origins), but overlay deduped shipper count.
@@ -2031,7 +2096,9 @@ function renderKpiCards() {
       if (detailActive) {
         const unavailable = { target: null, perform: null, gap: null };
         applyKpiCardValues({ originCount: null, salesCount: null, custCount: null,
-          booking: unavailable, lifting: unavailable, highProfit: unavailable });
+          booking: usePublishedTargets ? metricWithTarget(summary.booking.target, null) : unavailable,
+          lifting: usePublishedTargets ? metricWithTarget(summary.lifting.target, null) : unavailable,
+          highProfit: usePublishedTargets ? metricWithTarget(summary.highProfit.target, null) : unavailable });
       } else {
         applyKpiCardValues({ ...summary, custCount: null, routeCount: null });
       }
@@ -2073,7 +2140,8 @@ function renderSummaryView() {
   }
   if (detailCardFiltersActive()) {
     renderDetailedSummaryView(rows, q, requestId);
-    return `<div class="loading">${tr('loadingDetail')}</div>`;
+    if (dimensionalFiltersActive()) return '<div class="loading">' + tr('loadingDetail') + '</div>';
+    return renderSummaryTable(publishedPeriodRows(rows, q), q);
   }
   return renderSummaryTable(rows, q);
 }
@@ -2309,7 +2377,7 @@ function renderDetailedSummaryView(rows, q, requestId) {
     .catch(() => {
       if (requestId !== STATE.summaryRequest || STATE.view !== 'summary') return;
       const panel = document.getElementById('viewPanel');
-      panel.innerHTML = `<div class="error-banner" role="alert">${tr('detailUnavailable')}</div>`;
+      if (dimensionalFiltersActive()) panel.innerHTML = '<div class="error-banner" role="alert">' + tr('detailUnavailable') + '</div>';
     });
 }
 
@@ -3076,7 +3144,7 @@ async function rebuildPivot(containerId) {
   const el = document.getElementById(containerId);
   if (!chunkList.length) { el.innerHTML = `<div class="empty">선택된 범위의 chunk가 없습니다.</div>`; return; }
   el.innerHTML = `<div class="loading">Pivot ${chunkList.length}개 chunk 집계 중...</div>`;
-  const loaded = await Promise.all(chunkList.map(c => loadChunk(c.origin, c.salesman, c.yyyymm)));
+  const loaded = await loadChunkBatch(chunkList);
   const valid = loaded.filter(Boolean);
   // gather bookings with origin/salesman context attached
   const bookings = [];
